@@ -88,7 +88,7 @@ class PumpControlSensor(SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        return self.manager.heat_pump.snapshot()
+        return self.manager.get_heat_pump_snapshot()
 
 
 class DemandSensor(SensorEntity):
@@ -111,11 +111,11 @@ class DemandSensor(SensorEntity):
 
     @property
     def native_value(self):
-        return self.manager.system.snapshot()[self.key]
+        return self.manager.get_system_snapshot()[self.key]
 
     @property
     def extra_state_attributes(self):
-        return self.manager.system.snapshot()
+        return self.manager.get_system_snapshot()
 
 
 class MeanDemandSensor(SensorEntity):
@@ -138,7 +138,7 @@ class MeanDemandSensor(SensorEntity):
 
     @property
     def native_value(self):
-        return self.manager.system.snapshot().get("mean_demand", 0)
+        return self.manager.get_system_snapshot().get("mean_demand", 0)
 
 
 class HeatingRoomsSensor(SensorEntity):
@@ -160,7 +160,7 @@ class HeatingRoomsSensor(SensorEntity):
 
     @property
     def native_value(self):
-        return self.manager.system.snapshot().get("heating_rooms", 0)
+        return self.manager.get_system_snapshot().get("heating_rooms", 0)
 
 
 class DemandRoomsSensor(SensorEntity):
@@ -182,7 +182,7 @@ class DemandRoomsSensor(SensorEntity):
 
     @property
     def native_value(self):
-        return self.manager.system.snapshot().get("demand_rooms", 0)
+        return self.manager.get_system_snapshot().get("demand_rooms", 0)
 
 
 class HeatPumpTemperatureSensor(SensorEntity):
@@ -213,15 +213,15 @@ class HeatPumpTemperatureSensor(SensorEntity):
 
 class HeatPumpFlowSensor(HeatPumpTemperatureSensor):
     def __init__(self, manager):
+        def _flow(m):
+            flow = m.get_heat_pump_snapshot().get("flow")
+            return flow if flow is not None else m.get_system_snapshot().get("flow")
+
         super().__init__(
             manager,
             "heat_pump_flow",
             "Thermo Control Wärmepumpe Vorlauf",
-            lambda m: (
-                m.heat_pump.snapshot().get("flow")
-                if m.heat_pump.snapshot().get("flow") is not None
-                else m.system.snapshot().get("flow")
-            ),
+            _flow,
         )
 
 
@@ -231,7 +231,7 @@ class HeatPumpReturnSensor(HeatPumpTemperatureSensor):
             manager,
             "heat_pump_return",
             "Thermo Control Wärmepumpe Rücklauf",
-            lambda m: m.heat_pump.snapshot().get("return"),
+            lambda m: m.get_heat_pump_snapshot().get("return"),
         )
 
 
@@ -241,7 +241,7 @@ class HeatPumpMixedFlowSensor(HeatPumpTemperatureSensor):
             manager,
             "heat_pump_mixed_flow",
             "Thermo Control Wärmepumpe Mischkreis Vorlauf",
-            lambda m: m.heat_pump.snapshot().get("mixed_flow"),
+            lambda m: m.get_heat_pump_snapshot().get("mixed_flow"),
         )
 
 
@@ -251,7 +251,7 @@ class HeatPumpTargetSensor(HeatPumpTemperatureSensor):
             manager,
             "heat_pump_target",
             "Thermo Control Wärmepumpe Vorlauf Soll",
-            lambda m: m.system.snapshot().get("target"),
+            lambda m: m.get_system_snapshot().get("target"),
         )
 
 
@@ -261,7 +261,7 @@ class HeatPumpDHWCurrentSensor(HeatPumpTemperatureSensor):
             manager,
             "heat_pump_dhw_temperature",
             "Thermo Control Warmwasser Ist",
-            lambda m: m.heat_pump.snapshot().get("dhw_temperature"),
+            lambda m: m.get_heat_pump_snapshot().get("dhw_temperature"),
         )
 
 
@@ -271,7 +271,7 @@ class HeatPumpDHWTargetSensor(HeatPumpTemperatureSensor):
             manager,
             "heat_pump_dhw_target",
             "Thermo Control Warmwasser Soll",
-            lambda m: m.heat_pump.snapshot().get("dhw_target"),
+            lambda m: m.get_heat_pump_snapshot().get("dhw_target"),
         )
 
 
@@ -297,12 +297,12 @@ class HeatPumpDemandCorrectionSensor(SensorEntity):
 
     @property
     def native_value(self):
-        dem_reg = self.manager.heat_pump.snapshot().get("demand_regulation", {})
+        dem_reg = self.manager.get_heat_pump_snapshot().get("demand_regulation", {})
         return dem_reg.get("correction", 0.0)
 
     @property
     def extra_state_attributes(self):
-        return self.manager.heat_pump.snapshot().get("demand_regulation", {})
+        return self.manager.get_heat_pump_snapshot().get("demand_regulation", {})
 
 
 class HeatPumpValveLoadSensor(SensorEntity):
@@ -326,7 +326,7 @@ class HeatPumpValveLoadSensor(SensorEntity):
 
     @property
     def native_value(self):
-        dem_reg = self.manager.heat_pump.snapshot().get("demand_regulation", {})
+        dem_reg = self.manager.get_heat_pump_snapshot().get("demand_regulation", {})
         return dem_reg.get("filter_load")
 
 
@@ -349,12 +349,12 @@ class HeatPumpDemandStatusSensor(SensorEntity):
 
     @property
     def native_value(self):
-        dem_reg = self.manager.heat_pump.snapshot().get("demand_regulation", {})
+        dem_reg = self.manager.get_heat_pump_snapshot().get("demand_regulation", {})
         return dem_reg.get("status_label", "Deaktiviert")
 
     @property
     def icon(self):
-        dem_reg = self.manager.heat_pump.snapshot().get("demand_regulation", {})
+        dem_reg = self.manager.get_heat_pump_snapshot().get("demand_regulation", {})
         status = dem_reg.get("status")
         icons = {
             "deadband": "mdi:scale-balance",
@@ -374,7 +374,7 @@ class HeatPumpDemandStatusSensor(SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        return self.manager.heat_pump.snapshot().get("demand_regulation", {})
+        return self.manager.get_heat_pump_snapshot().get("demand_regulation", {})
 
 
 class HeatPumpCurveEndSensor(SensorEntity):
@@ -399,7 +399,7 @@ class HeatPumpCurveEndSensor(SensorEntity):
 
     @property
     def native_value(self):
-        return self.manager.heat_pump.snapshot().get("end")
+        return self.manager.get_heat_pump_snapshot().get("end")
 
 
 class HeatPumpCurveShiftSensor(SensorEntity):
@@ -424,7 +424,7 @@ class HeatPumpCurveShiftSensor(SensorEntity):
 
     @property
     def native_value(self):
-        return self.manager.heat_pump.snapshot().get("shift")
+        return self.manager.get_heat_pump_snapshot().get("shift")
 
 
 class HeatPumpTargetCorrectionSensor(SensorEntity):
@@ -449,11 +449,11 @@ class HeatPumpTargetCorrectionSensor(SensorEntity):
 
     @property
     def native_value(self):
-        return self.manager.heat_pump.snapshot().get("correction")
+        return self.manager.get_heat_pump_snapshot().get("correction")
 
     @property
     def extra_state_attributes(self):
-        snap = self.manager.heat_pump.snapshot()
+        snap = self.manager.get_heat_pump_snapshot()
         return {
             "base_correction": snap.get("base_correction"),
             "dynamic_correction": snap.get("dynamic_correction"),

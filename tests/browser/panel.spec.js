@@ -1879,6 +1879,71 @@ test("manual DHW boost can be triggered and shows active badge until completed",
   expect(cancelMsg.enable).toBe(false);
 });
 
+test("manual DHW boost protection settings save and status warnings/end reasons render cleanly on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  const editor = await mountPump(page);
+  await page.evaluate(() => {
+    window.updateEntity("sensor.house_battery", { state: "15", attributes: { friendly_name: "Hausakku", unit_of_measurement: "%" } });
+    const config = structuredClone(window.panel._data.settings.heat_pump_control);
+    config.enabled = true;
+    config.dhw.enabled = true;
+    window.updateSnapshot({
+      settings: { ...window.panel._data.settings, heat_pump_control: config },
+      heat_pump: {
+        ...window.panel._data.heat_pump,
+        manual_dhw_boost: true,
+        manual_dhw_boost_remaining_minutes: 87,
+        manual_dhw_boost_stop_threshold: 54.0,
+        manual_dhw_boost_warning: "Hausakku niedrig (15 % < 20 %) und kein PV-Überschuss aktiv.",
+      },
+    });
+  });
+
+  const badge = editor.locator("#dhw-boost-badge");
+  await expect(badge).toContainText("Abschaltgrenze 54 °C");
+  await expect(badge).toContainText("max. noch 87 Min.");
+  const warning = editor.locator("#dhw-boost-warning");
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("Hausakku niedrig (15 % < 20 %)");
+
+  await page.evaluate(() => {
+    window.updateSnapshot({
+      heat_pump: {
+        ...window.panel._data.heat_pump,
+        manual_dhw_boost: false,
+        manual_dhw_boost_remaining_minutes: null,
+        manual_dhw_boost_end_reason: "timeout",
+        manual_dhw_boost_warning: null,
+      },
+    });
+  });
+  await expect(editor.locator("#dhw-boost-info")).toBeVisible();
+  await expect(editor.locator("#dhw-boost-info")).toContainText("Maximale Boost-Dauer abgelaufen");
+
+  await editor.getByText("Schutz & Begrenzung für manuellen Brauchwasser-Boost", { exact: true }).click();
+  await editor.getByLabel("Maximale Boost-Dauer (min)", { exact: true }).fill("90");
+  await editor.getByLabel("Abschalt-Toleranz (K)", { exact: true }).fill("1.5");
+  await editor.getByRole("combobox", { name: "Verhalten bei Sperrzeiten", exact: true }).selectOption("pause");
+  await editor.getByRole("combobox", { name: "Akku-/PV-Schutz", exact: true }).selectOption("stop");
+  await editor.getByLabel("Mindest-Akkustand (%)", { exact: true }).fill("30");
+  await pick(page, "Hausakku-SoC-Sensor (optional)", "sensor.house_battery");
+
+  expect(await editor.evaluate((el) => el.shadowRoot.querySelector("#pump-form").scrollWidth <= el.getBoundingClientRect().width)).toBe(true);
+
+  await editor.getByRole("button", { name: "Wärmepumpeneinstellungen speichern", exact: true }).click();
+  await expect(editor.getByText("Wärmepumpeneinstellungen gespeichert.", { exact: true })).toBeVisible();
+
+  const savedDhw = await page.evaluate(() => window.messages.filter((m) => m.type === "thermo_control/save_settings").at(-1).config.heat_pump_control.dhw);
+  expect(savedDhw).toMatchObject({
+    boost_max_minutes: 90,
+    boost_stop_tolerance: 1.5,
+    boost_block_behavior: "pause",
+    boost_battery_guard: "stop",
+    boost_battery_min_soc: 30,
+    boost_battery_entity: "sensor.house_battery",
+  });
+});
+
 test("room and device control mode can be configured and persisted", async ({ page }) => {
   await mount(page, true);
   await page.getByRole("tab", { name: "Übersicht", exact: true }).click();

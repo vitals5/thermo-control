@@ -36,7 +36,7 @@ class HeatingSystem:
 
     @callback
     def _changed(self, event) -> None:
-        self.manager.notify()
+        self.manager.schedule_notify()
         self.manager.schedule_reconcile()
 
     def close(self) -> None:
@@ -103,7 +103,11 @@ class HeatingSystem:
         return True, None
 
     def snapshot(self) -> dict[str, Any]:
-        rooms = [entity.coordinator.data for entity in self.manager.entities.values()]
+        rooms = [
+            entity.coordinator.data
+            for entity in self.manager.entities.values()
+            if entity.coordinator.data
+        ]
         demand = max((data.get("heat_demand", 0) for data in rooms), default=0)
         mean = sum(data.get("heat_demand", 0) for data in rooms) / len(rooms) if rooms else 0
         eligible = max(

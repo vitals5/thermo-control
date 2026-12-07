@@ -29,7 +29,7 @@ def ws_subscribe(
 ) -> None:
     @callback
     def updated() -> None:
-        connection.send_event(msg["id"], hass.data[DOMAIN].snapshot())
+        connection.send_event(msg["id"], hass.data[DOMAIN].get_snapshot())
 
     connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, SIGNAL_ROOMS, updated)
     connection.send_result(msg["id"])

@@ -1,7 +1,7 @@
 """Luxtronik profile control against HA's real state machine and service registry."""
 
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
@@ -903,3 +903,305 @@ async def test_demand_regulation_deadband_and_pv_override(pump, hass, freezer, s
         -1
     ]
     assert last_call[2]["temperature"] == 5.0
+
+
+def _set_dhw_temp(hass, pump, current_temp: float, target_temp: float = 42.0) -> None:
+    dhw_entity = pump.config["dhw"]["entity"]
+    hass.states.async_set(
+        dhw_entity,
+        "heat_pump",
+        {
+            "temperature": target_temp,
+            "current_temperature": current_temp,
+            "min_temp": 10,
+            "max_temp": 60,
+            "operation_mode": "heat_pump",
+            "operation_list": ["heat_pump", "off", "performance", "electric"],
+        },
+    )
+
+
+async def test_manual_dhw_boost_timeout_and_restart_persistence(pump, hass, freezer):
+    pump.config["dhw"]["boost_max_minutes"] = 60
+    await pump.async_trigger_dhw_boost(True)
+    since = pump.runtime.get("manual_dhw_boost_since")
+    assert since is not None
+    assert pump.runtime.get("manual_dhw_boost") is True
+    assert pump.runtime.get("manual_dhw_boost_end_reason") is None
+
+    # 59 minutes elapsed: boost must remain active across reconcile and restart.
+    freezer.tick(timedelta(minutes=59))
+    await pump.async_reconcile()
+    assert pump.runtime.get("manual_dhw_boost") is True
+    assert pump.snapshot()["manual_dhw_boost_remaining_minutes"] == 1
+
+    await pump.async_shutdown()
+    restored = HeatPumpController(pump.manager)
+    await restored.async_initialize()
+    assert restored.runtime.get("manual_dhw_boost") is True
+    assert restored.runtime.get("manual_dhw_boost_since") == since
+
+    # Reach 60 minutes: timeout stops manual boost automatically.
+    freezer.tick(timedelta(minutes=1))
+    await restored.async_reconcile()
+    assert restored.runtime.get("manual_dhw_boost") is False
+    assert restored.runtime.get("manual_dhw_boost_since") is None
+    assert restored.runtime.get("manual_dhw_boost_end_reason") == "timeout"
+    assert restored.status["dhw"]["profile"] == "standard"
+
+    # Legacy runtime state without manual_dhw_boost_since gets initialized safely.
+    restored.runtime["manual_dhw_boost"] = True
+    restored.runtime["manual_dhw_boost_since"] = None
+    await restored.async_reconcile()
+    assert restored.runtime.get("manual_dhw_boost") is True
+    assert restored.runtime.get("manual_dhw_boost_since") is not None
+
+
+async def test_manual_dhw_boost_stop_tolerance(pump, hass):
+    _set_dhw_temp(hass, pump, 53.9)
+    await pump.async_trigger_dhw_boost(True)
+    await pump.async_reconcile()
+    assert pump.runtime.get("manual_dhw_boost") is True
+    assert pump.status["dhw"]["profile"] == "boost"
+    assert pump.snapshot()["manual_dhw_boost_stop_threshold"] == 54.0
+
+    # Target 55.0 - default 1.0 K tolerance = 54.0 °C clears manual boost cleanly.
+    _set_dhw_temp(hass, pump, 54.0, target_temp=55.0)
+    await pump.async_reconcile()
+    assert pump.runtime.get("manual_dhw_boost") is False
+    assert pump.runtime.get("manual_dhw_boost_end_reason") == "target_reached"
+    assert pump.status["dhw"]["profile"] == "standard"
+
+    # Zero tolerance requires exact boost target; higher tolerance stops earlier.
+    pump.config["dhw"]["boost_stop_tolerance"] = 0.0
+    _set_dhw_temp(hass, pump, 54.5)
+    await pump.async_trigger_dhw_boost(True)
+    await pump.async_reconcile()
+    assert pump.runtime.get("manual_dhw_boost") is True
+
+    pump.config["dhw"]["boost_stop_tolerance"] = 1.5
+    _set_dhw_temp(hass, pump, 53.5)
+    await pump.async_reconcile()
+    assert pump.runtime.get("manual_dhw_boost") is False
+    assert pump.runtime.get("manual_dhw_boost_end_reason") == "target_reached"
+
+
+async def test_manual_dhw_boost_schedule_block_behaviors(pump, hass, freezer):
+    from custom_components.thermo_control.button import DHWBoostCancelButton
+
+    pump.config["schedules"]["dhw"] = night()
+
+    # 1) "cancel": ends boost upon entering blocked schedule and blocks starting while blocked.
+    freezer.move_to("2026-10-11T19:50:00+00:00")  # 21:50 CEST (unblocked)
+    await pump.async_trigger_dhw_boost(True)
+    await pump.async_reconcile()
+    assert pump.status["dhw"]["profile"] == "boost"
+
+    freezer.move_to("2026-10-11T20:05:00+00:00")  # 22:05 CEST (blocked)
+    await pump.async_reconcile()
+    assert pump.runtime.get("manual_dhw_boost") is False
+    assert pump.runtime.get("manual_dhw_boost_end_reason") == "blocked"
+    assert pump.status["dhw"]["profile"] == "blocked"
+
+    with pytest.raises(ServiceValidationError, match="Sperrzeit"):
+        await pump.async_trigger_dhw_boost(True)
+
+    # 2) "pause": pauses during blocked window, resumes afterward, still respects timeout.
+    pump.config["schedules"]["dhw"] = {
+        "enabled": True,
+        "weekdays": {day: [{"from": "22:00", "to": "22:15"}] for day in DAYS},
+    }
+    pump.config["dhw"]["boost_block_behavior"] = "pause"
+    pump.config["dhw"]["boost_max_minutes"] = 60
+
+    freezer.move_to("2026-10-11T19:55:00+00:00")  # 21:55 CEST
+    await pump.async_trigger_dhw_boost(True)
+    await pump.async_reconcile()
+    assert pump.status["dhw"]["profile"] == "boost"
+
+    freezer.move_to("2026-10-11T20:05:00+00:00")  # 22:05 CEST (blocked -> paused)
+    await pump.async_reconcile()
+    assert pump.runtime.get("manual_dhw_boost") is True
+    assert pump.status["dhw"]["profile"] == "blocked"
+    assert pump.status["dhw"]["manual_boost"] is False
+    assert pump.status["dhw"]["manual_boost_paused"] is True
+    assert pump.snapshot()["manual_dhw_boost_paused"] is True
+
+    freezer.move_to("2026-10-11T20:20:00+00:00")  # 22:20 CEST (unblocked -> resumes)
+    await pump.async_reconcile()
+    assert pump.status["dhw"]["profile"] == "boost"
+    assert pump.status["dhw"]["manual_boost"] is True
+    assert pump.status["dhw"]["manual_boost_paused"] is False
+
+    # Even if paused inside another block, timeout still clears manual boost.
+    pump.config["schedules"]["dhw"] = night()
+    freezer.move_to("2026-10-11T20:55:00+00:00")  # 22:55 CEST (60 min after 21:55)
+    await pump.async_reconcile()
+    assert pump.runtime.get("manual_dhw_boost") is False
+    assert pump.runtime.get("manual_dhw_boost_end_reason") == "timeout"
+
+    # 3) "override": keeps boosting inside blocked window; cancel button still cancels cleanly.
+    pump.config["dhw"]["boost_block_behavior"] = "override"
+    await pump.async_trigger_dhw_boost(True)
+    await pump.async_reconcile()
+    assert pump.status["dhw"]["profile"] == "boost"
+    assert pump.status["dhw"]["manual_boost"] is True
+
+    cancel_btn = DHWBoostCancelButton(pump.manager)
+    await cancel_btn.async_press()
+    assert pump.runtime.get("manual_dhw_boost") is False
+    assert pump.runtime.get("manual_dhw_boost_end_reason") == "cancelled"
+
+    # Regression check: PV boost works without manual DHW boost during unblocked daytime.
+    freezer.move_to("2026-10-12T10:00:00+00:00")
+    await boost(pump, hass, freezer)
+    assert pump.status["dhw"]["profile"] == "boost"
+
+
+async def test_manual_dhw_boost_battery_and_pv_guard(pump, hass):
+    hass.states.async_set("sensor.house_battery", "15", {"unit_of_measurement": "%"})
+    pump.config["dhw"]["boost_battery_entity"] = "sensor.house_battery"
+    pump.config["dhw"]["boost_battery_min_soc"] = 20.0
+
+    # Default "warn": warns when battery SoC < min_soc and no PV surplus, but allows boost.
+    await pump.async_trigger_dhw_boost(True)
+    snap = pump.snapshot()
+    assert "Hausakku niedrig" in (snap["manual_dhw_boost_warning"] or "")
+    assert snap["manual_dhw_boost_battery_soc"] == 15.0
+
+    # "stop": stops active boost on reconcile and rejects starting new boost.
+    pump.config["dhw"]["boost_battery_guard"] = "stop"
+    await pump.async_reconcile()
+    assert pump.runtime.get("manual_dhw_boost") is False
+    assert pump.runtime.get("manual_dhw_boost_end_reason") == "low_battery"
+
+    with pytest.raises(ServiceValidationError, match="Brauchwasser-Boost gesperrt"):
+        await pump.async_trigger_dhw_boost(True)
+
+    # With PV surplus active, battery guard allows starting boost with no warning.
+    hass.states.async_set(pump.config["pv_entity"], "on")
+    await pump.async_trigger_dhw_boost(True)
+    assert pump.runtime.get("manual_dhw_boost") is True
+    assert pump.snapshot()["manual_dhw_boost_warning"] is None
+
+    # PV off + adequate SoC still emits PV warning under "warn".
+    hass.states.async_set(pump.config["pv_entity"], "off")
+    hass.states.async_set("sensor.house_battery", "80", {"unit_of_measurement": "%"})
+    pump.config["dhw"]["boost_battery_guard"] = "warn"
+    assert "Kein PV-Überschuss" in (pump.snapshot()["manual_dhw_boost_warning"] or "")
+
+    # "off" suppresses guard and warnings completely.
+    pump.config["dhw"]["boost_battery_guard"] = "off"
+    assert pump.snapshot()["manual_dhw_boost_warning"] is None
+
+
+def test_validate_pump_control_dhw_boost_settings(hass):
+    base = deepcopy(HEAT_PUMP_CONTROL_DEFAULTS)
+    invalid_cases = [
+        {"boost_max_minutes": 0},
+        {"boost_max_minutes": 721},
+        {"boost_max_minutes": 10.5},
+        {"boost_stop_tolerance": -0.5},
+        {"boost_stop_tolerance": 6.0},
+        {"boost_block_behavior": "unknown"},
+        {"boost_battery_guard": "invalid"},
+        {"boost_battery_min_soc": -1},
+        {"boost_battery_min_soc": 101},
+        {"boost_battery_entity": "binary_sensor.soc"},
+    ]
+    for patch_dhw in invalid_cases:
+        cfg = deepcopy(base)
+        cfg["dhw"].update(patch_dhw)
+        with pytest.raises(ServiceValidationError):
+            validate_pump_control(hass, cfg, check_entities=False)
+
+
+async def test_snapshot_caching_and_batched_notify_performance(hass, hass_storage, room):
+    from homeassistant.helpers.dispatcher import async_dispatcher_connect
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.thermo_control.const import DOMAIN, SYSTEM_DEFAULTS
+    from custom_components.thermo_control.manager import SIGNAL_ROOMS, SIGNAL_SETTINGS
+
+    entry = MockConfigEntry(domain=DOMAIN, data={}, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    with patch("homeassistant.components.frontend.async_setup", AsyncMock(return_value=True)):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        manager = entry.runtime_data
+
+        settings = deepcopy(SYSTEM_DEFAULTS)
+        settings["groups"] = [{"id": "ground", "name": "EG", "control": {}}]
+        await manager.async_save_settings(settings, manager.revision)
+        room_a = {
+            **room,
+            "name": "Wohnzimmer",
+            "trvs": ["climate.a"],
+            "devices": {"climate.a": room["devices"]["climate.a"]},
+            "group_id": "ground",
+        }
+        room_b = {
+            **room,
+            "name": "Küche",
+            "trvs": ["climate.b"],
+            "devices": {"climate.b": room["devices"]["climate.b"]},
+            "group_id": "ground",
+        }
+        await manager.async_save_room(room_a, manager.revision)
+        await manager.async_save_room(room_b, manager.revision)
+        await hass.async_block_till_done()
+
+        room_signals = 0
+        settings_signals = 0
+
+        def on_rooms():
+            nonlocal room_signals
+            room_signals += 1
+            manager.get_snapshot()
+
+        def on_settings():
+            nonlocal settings_signals
+            settings_signals += 1
+
+        unsub_rooms = async_dispatcher_connect(hass, SIGNAL_ROOMS, on_rooms)
+        unsub_settings = async_dispatcher_connect(hass, SIGNAL_SETTINGS, on_settings)
+
+        with (
+            patch.object(
+                manager.heat_pump, "snapshot", wraps=manager.heat_pump.snapshot
+            ) as hp_snap,
+            patch.object(manager.system, "snapshot", wraps=manager.system.snapshot) as sys_snap,
+        ):
+            # Single notify across 19+ sensors, 5 binary sensors, group & subscriber: only 1 snapshot each!
+            manager.notify()
+            assert room_signals == 1
+            assert settings_signals == 0
+            assert hp_snap.call_count == 1
+            assert sys_snap.call_count == 1
+
+            # async_reconcile batches all room ticks + heat pump into a single SIGNAL_ROOMS dispatch!
+            room_signals = 0
+            hp_snap.reset_mock()
+            sys_snap.reset_mock()
+            manager.schedule_reconcile()
+            await hass.async_block_till_done()
+            assert room_signals == 1
+            assert hp_snap.call_count == 1
+            assert sys_snap.call_count == 1
+
+            # Settings change fires SIGNAL_SETTINGS once so number/switch update cleanly.
+            settings_signals = 0
+            await manager.async_set_master_offset(0.5)
+            assert settings_signals == 1
+
+        group = manager.groups["ground"]
+        coord_a = manager.entities[next(iter(manager.rooms))].coordinator
+        with patch.object(
+            coord_a, "temperature_limits", wraps=coord_a.temperature_limits
+        ) as limit_spy:
+            group._handle_rooms_update()
+            assert limit_spy.call_count == 1
+
+        unsub_rooms()
+        unsub_settings()
+        assert await hass.config_entries.async_unload(entry.entry_id)

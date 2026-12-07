@@ -30,7 +30,7 @@ const DEVICE_NUMBERS = [
 const CONTROL_VALUES = { tolerance: 0.2, trend_window: 45, inertia: 1, lookahead: 180, cycle_minutes: 45, minimum_on: 300, minimum_off: 300, proportional_band: 2, integral_hours: 6 };
 const CONTROL_NUMBERS = NUMBERS.filter(([key]) => key in CONTROL_VALUES);
 const MAINTENANCE_VALUES = { enabled: false, time: "12:00", duration: 180 };
-const PUMP_CONTROL_VALUES = {"name": "Wärmepumpe", "enabled": false, "pv_entity": null, "priority": "block", "pv_delay": 180, "minimum_hold": 600, "heating_mode": "automatic", "heating": {"enabled": true, "entity": null, "correction_entity": null, "end_entity": null, "shift_entity": null, "automatic_mode": "heat", "blocked_mode": "keep", "profiles": {"standard": {"end": 32, "shift": 21, "correction": 0}, "boost": {"end": 50, "shift": 30, "correction": 5}, "blocked": {"end": 20, "shift": 15, "correction": -5}}, "demand_regulation": {"enabled": false, "target_position": 55, "deadband": 15, "min_correction": -3, "max_correction": 2, "dwell_minutes": 15, "step_size": 0.5}}, "dhw": {"enabled": true, "entity": null, "operation_mode": "", "profiles": {"standard": 42, "boost": 55, "blocked": 30}}, "return_sensor": null, "flow_sensor": null, "mixed_sensor": null, "mixed_end_entity": null, "mixed_shift_entity": null, "schedules": {"heating": {"enabled": false, "weekdays": {}}, "dhw": {"enabled": false, "weekdays": {}}}};
+const PUMP_CONTROL_VALUES = {"name": "Wärmepumpe", "enabled": false, "pv_entity": null, "priority": "block", "pv_delay": 180, "minimum_hold": 600, "heating_mode": "automatic", "heating": {"enabled": true, "entity": null, "correction_entity": null, "end_entity": null, "shift_entity": null, "automatic_mode": "heat", "blocked_mode": "keep", "profiles": {"standard": {"end": 32, "shift": 21, "correction": 0}, "boost": {"end": 50, "shift": 30, "correction": 5}, "blocked": {"end": 20, "shift": 15, "correction": -5}}, "demand_regulation": {"enabled": false, "target_position": 55, "deadband": 15, "min_correction": -3, "max_correction": 2, "dwell_minutes": 15, "step_size": 0.5}}, "dhw": {"enabled": true, "entity": null, "operation_mode": "", "profiles": {"standard": 42, "boost": 55, "blocked": 30}, "boost_max_minutes": 120, "boost_stop_tolerance": 1, "boost_block_behavior": "cancel", "boost_battery_entity": null, "boost_battery_min_soc": 20, "boost_battery_guard": "warn"}, "return_sensor": null, "flow_sensor": null, "mixed_sensor": null, "mixed_end_entity": null, "mixed_shift_entity": null, "schedules": {"heating": {"enabled": false, "weekdays": {}}, "dhw": {"enabled": false, "weekdays": {}}}};
 const SYSTEM_VALUES = { heat_pump_control: PUMP_CONTROL_VALUES, valve_maintenance: MAINTENANCE_VALUES, master_offset: 0, calibration_interval: 600, control: CONTROL_VALUES, groups: [], heat_pump: { flow_sensor: null, target_sensor: null, mode_entity: null, compressor_entity: null, automatic_states: ["automatic", "automatik", "automatisch", "auto"], interlock: false, minimum_flow: 25, flow_margin: 2 } };
 const create = (tag, text, className) => {
   const node = document.createElement(tag);
@@ -528,6 +528,7 @@ class ThermoControlHeatPumpEditor extends HTMLElement {
       }
     }
     const boostBtn = this.shadowRoot.querySelector("#dhw-boost-trigger"), boostBadge = this.shadowRoot.querySelector("#dhw-boost-badge");
+    const boostWarn = this.shadowRoot.querySelector("#dhw-boost-warning"), boostInfo = this.shadowRoot.querySelector("#dhw-boost-info");
     const isBoost = Boolean(pump.manual_dhw_boost);
     if (boostBtn) {
       boostBtn.textContent = isBoost ? "Brauchwasser Boost beenden" : "⚡ Brauchwasser Boost manuell auslösen";
@@ -537,7 +538,40 @@ class ThermoControlHeatPumpEditor extends HTMLElement {
     if (boostBadge) {
       boostBadge.hidden = !isBoost;
       boostBadge.style.display = isBoost ? "inline-flex" : "none";
-      boostBadge.textContent = isBoost ? "⚡ Manuell aktiv (bis Sollwert erreicht)" : "";
+      if (isBoost) {
+        const parts = ["⚡ Manuell aktiv (bis Sollwert erreicht)"];
+        if (pump.manual_dhw_boost_paused) parts.push("pausiert (Sperrzeit)");
+        else if (pump.manual_dhw_boost_stop_threshold != null) parts.push(`Abschaltgrenze ${format(pump.manual_dhw_boost_stop_threshold)}`);
+        if (pump.manual_dhw_boost_remaining_minutes != null) parts.push(`max. noch ${pump.manual_dhw_boost_remaining_minutes} Min.`);
+        boostBadge.textContent = parts.join(" · ");
+      } else {
+        boostBadge.textContent = "";
+      }
+    }
+    if (boostWarn) {
+      if (config.enabled && config.dhw?.enabled && pump.manual_dhw_boost_warning) {
+        boostWarn.hidden = false;
+        boostWarn.style.display = "block";
+        boostWarn.textContent = `⚠️ ${pump.manual_dhw_boost_warning}`;
+      } else {
+        boostWarn.hidden = true;
+        boostWarn.style.display = "none";
+        boostWarn.textContent = "";
+      }
+    }
+    if (boostInfo) {
+      const endReasons = {
+        target_reached: "Letzter Boost abgeschlossen: Zieltemperatur (inkl. Abschalt-Toleranz) erreicht.",
+        timeout: "Letzter Boost beendet: Maximale Boost-Dauer abgelaufen.",
+        blocked: "Letzter Boost beendet: Sperrzeitfenster erreicht.",
+        low_battery: "Letzter Boost beendet: Hausakku unter Mindeststand ohne PV-Überschuss.",
+        cancelled: "Letzter Boost manuell abgebrochen.",
+        disabled: "Letzter Boost beendet: Steuerung wurde deaktiviert.",
+      };
+      const reason = !isBoost && pump.manual_dhw_boost_end_reason ? endReasons[pump.manual_dhw_boost_end_reason] : "";
+      boostInfo.hidden = !reason;
+      boostInfo.style.display = reason ? "block" : "none";
+      boostInfo.textContent = reason;
     }
     for (const [name, key] of [["mixed_end", "mixed_end"], ["mixed_shift", "mixed_shift"]]) {
       const field = this.shadowRoot.querySelector(`[name=${name}]`), entityId = config[`${name}_entity`], state = this._context.hass.states[entityId];
@@ -586,6 +620,7 @@ class ThermoControlHeatPumpEditor extends HTMLElement {
       .blocks button:hover{background:rgba(59,130,246,0.12);border-color:rgba(59,130,246,0.3)}
       .note{font-size:13px;font-weight:600;overflow-wrap:anywhere;padding:12px 16px;border-radius:12px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);margin:8px 0;color:#ffffff}
       .note:empty{display:none}
+      .boost-warning{background:rgba(234,179,8,0.12);border-color:rgba(234,179,8,0.4);color:#fde047}
       .demand-card{margin:12px 0 8px;padding:14px 16px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.1);border-radius:14px;box-shadow:0 2px 8px rgba(0,0,0,.2)}
       .demand-card-header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
       .demand-card-title{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:#ffffff}
@@ -610,11 +645,12 @@ class ThermoControlHeatPumpEditor extends HTMLElement {
       #pump-block-editor{padding:18px;border:1px solid rgba(255,255,255,0.1);border-radius:14px;margin:16px 0;background:rgba(255,255,255,0.02)}
       @media(max-width:600px){form,section{padding:10px 12px;margin-bottom:12px;border-radius:12px}h2{font-size:16px;margin:0 0 10px}h3{font-size:13px;margin:10px 0 6px}p{font-size:12px;line-height:1.4}label{font-size:12px;gap:4px;margin-bottom:8px}input,select,button{min-height:38px;padding:8px 10px;font-size:12px;border-radius:8px}.fields{grid-template-columns:minmax(0,1fr);gap:8px}.status-grid{gap:6px}.status-grid div{padding:8px 10px;border-radius:8px;font-size:10px}.status-grid strong{font-size:15px;margin-top:2px}.demand-card{padding:8px 10px;margin:8px 0;border-radius:10px}.demand-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}.demand-stat{padding:4px 6px}.profiles{gap:4px;margin:8px 0}.profiles fieldset{padding:4px;border-radius:8px}.profiles legend{font-size:11px}.profiles label{font-size:10px;margin-bottom:4px}.profiles input{min-height:32px;padding:4px 6px;font-size:12px}.actions,.days{gap:4px;margin:8px 0}.days button{padding:4px 10px;font-size:11px}.timeline{height:46px;margin-top:10px;border-radius:8px}.blocks{grid-template-columns:minmax(0,1fr);gap:6px;margin:10px 0}.note{padding:8px 10px;border-radius:8px;margin:6px 0;font-size:12px}details{padding:10px;margin:10px 0;border-radius:10px}details summary{font-size:13px}details .fields{margin-top:10px}#pump-block-editor{padding:10px 12px;border-radius:10px;margin:10px 0}}
       @media(min-width:700px){.status-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.fields{grid-template-columns:repeat(3,minmax(0,1fr))}}
-    </style><section><h2 id="pump-title">Wärmepumpe</h2><div id="pump-status" class="status-grid"></div><div class="actions" style="margin:12px 0 0"><button type="button" id="pump-view-graph">📈 Sensoren im Graph anzeigen</button></div><h3>Heizung</h3><p id="heating-status" class="note" role="status"></p><span id="demand-regulation-badge" class="note" style="margin:4px 0 0;align-items:center;display:none" hidden></span><div id="demand-regulation-card" class="demand-card" style="display:none" hidden></div><h3>Warmwasser</h3><p id="dhw-status" class="note" role="status"></p><div class="actions" style="margin:8px 0 0;align-items:center"><button type="button" id="dhw-boost-trigger">⚡ Brauchwasser Boost manuell auslösen</button><span id="dhw-boost-badge" class="note" style="margin:0;align-items:center;display:none" hidden></span></div></section>
+    </style><section><h2 id="pump-title">Wärmepumpe</h2><div id="pump-status" class="status-grid"></div><div class="actions" style="margin:12px 0 0"><button type="button" id="pump-view-graph">📈 Sensoren im Graph anzeigen</button></div><h3>Heizung</h3><p id="heating-status" class="note" role="status"></p><span id="demand-regulation-badge" class="note" style="margin:4px 0 0;align-items:center;display:none" hidden></span><div id="demand-regulation-card" class="demand-card" style="display:none" hidden></div><h3>Warmwasser</h3><p id="dhw-status" class="note" role="status"></p><div class="actions" style="margin:8px 0 0;align-items:center"><button type="button" id="dhw-boost-trigger">⚡ Brauchwasser Boost manuell auslösen</button><span id="dhw-boost-badge" class="note" style="margin:0;align-items:center;display:none" hidden></span></div><p id="dhw-boost-warning" class="note boost-warning" role="status" style="display:none" hidden></p><p id="dhw-boost-info" class="help" style="display:none" hidden></p></section>
     <form id="pump-form"><h2>Steuerung & Sollwerte</h2><label>Name der Wärmepumpe<input name="name" type="text" maxlength="80" required></label><label class="checkbox"><input name="enabled" type="checkbox">Wärmepumpensteuerung aktivieren</label><div class="fields"><label>Heizungsmodus<select name="heating_mode"><option value="automatic">Automatik</option><option value="off">Aus</option></select></label><label>Priorität<select name="priority"><option value="block">Zeitblockierung vor PV-Boost</option><option value="pv">PV-Boost vor Zeitblockierung</option></select></label><label>PV-Signal muss aktiv sein (s)<input name="pv_delay" type="number" min="0" max="1800" step="1" required></label><label>Mindesthaltezeit Standard / Boost (s)<input name="minimum_hold" type="number" min="60" max="3600" step="1" required></label></div>
     <label class="checkbox"><input name="heating_enabled" type="checkbox">Heizung automatisch steuern</label><div id="heating-profiles" class="profiles"></div><div class="fields"><label>Automatik in HA<select name="automatic_mode"></select></label><label>Heizung im Sperrzeitfenster<select name="blocked_mode"><option value="keep">Über Sollwerte / Heizkurve absenken</option><option value="off">Zusätzlich Heizungsmodus Aus</option></select></label></div>
     <details id="demand-regulation-details"><summary>Bedarfsgeführte Vorlauf-Regelung (Thermostat-Rückkopplung)</summary><p class="help">Passt die Vorlauf-Korrektur der Wärmepumpe dynamisch an die Ventilstellungen der Raumthermostate an. Sind alle Thermostate weitgehend geschlossen, wird der Vorlauf schrittweise abgesenkt. Benötigt ein Raum viel Wärme, wird der Vorlauf angehoben. Ein Tiefpassfilter, Totband und Verweilzeit verhindern Aufschaukeln und Takten.</p><label class="checkbox"><input name="demand_regulation_enabled" type="checkbox">Bedarfsgeführte Vorlauf-Regelung aktivieren</label><div class="fields"><label>Ziel-Ventilöffnung (%)<input name="demand_target_position" type="number" min="10" max="90" step="1" required></label><label>Totband (±%)<input name="demand_deadband" type="number" min="0" max="40" step="1" required></label><label>Minimale Absenkung (°C)<input name="demand_min_correction" type="number" min="-5" max="0" step="0.5" required></label><label>Maximale Anhebung (°C)<input name="demand_max_correction" type="number" min="0" max="5" step="0.5" required></label><label>Verweilzeit zwischen Schritten (min)<input name="demand_dwell_minutes" type="number" min="5" max="120" step="1" required></label><label>Schrittweite (°C)<input name="demand_step_size" type="number" min="0.1" max="2" step="0.1" required></label></div></details>
     <label class="checkbox"><input name="dhw_enabled" type="checkbox">Warmwasser automatisch steuern</label><div id="dhw-profiles" class="profiles"></div><label>Warmwasser-Betriebsmodus<select name="operation_mode"></select></label><p class="help">PV-Boost erhöht die Sollwerte. Der Verdichter und interne Schutzfunktionen bleiben unter der geräteeigenen Regelung. Betriebsmodi werden aus den ausgewählten HA-Entitäten geladen. Blockierung über niedrigere Sollwerte ist eine Absenkung; für ein gezieltes Abschalten kann zusätzlich „Aus“ gewählt werden.</p>
+    <details id="dhw-boost-details"><summary>Schutz & Begrenzung für manuellen Brauchwasser-Boost</summary><p class="help">Begrenzt den manuellen Boost durch Zeitlimit, Abschalt-Toleranz (gegen Hysterese-Schleifen knapp unter Zieltemperatur), Verhalten bei Sperrzeiten sowie optionalen Schutz für den Hausakku.</p><div class="fields"><label>Maximale Boost-Dauer (min)<input name="dhw_boost_max_minutes" type="number" min="1" max="720" step="1" required></label><label>Abschalt-Toleranz (K)<input name="dhw_boost_stop_tolerance" type="number" min="0" max="5" step="0.1" required></label><label>Verhalten bei Sperrzeiten<select name="dhw_boost_block_behavior"><option value="cancel">Bei Sperrzeit automatisch beenden (Empfohlen)</option><option value="pause">Während Sperrzeit pausieren</option><option value="override">Sperrzeit ignorieren (weiter heizen)</option></select></label><label>Akku-/PV-Schutz<select name="dhw_boost_battery_guard"><option value="warn">Nur Hinweis anzeigen</option><option value="stop">Boost blockieren / beenden</option><option value="off">Aus</option></select></label><label>Mindest-Akkustand (%)<input name="dhw_boost_battery_min_soc" type="number" min="0" max="100" step="1" required></label><div id="dhw-boost-battery-picker" style="min-width:0"></div></div></details>
     <details><summary>Entitäten zuordnen</summary><h3>Steuerung & Heizkreise</h3><div id="pump-pickers" class="fields"></div><p class="help">Die Heizungs-Climate muss eine Korrektur von −5 bis +5 °C bereitstellen. Zeigt sie einen Raum-Sollwert, ordne stattdessen eine Heizzielkorrektur-Number zu. Heizkurven- und Warmwasserwerte müssen innerhalb der Geräte-Grenzen liegen.</p><h3>Status, Diagramme & Raumfreigabe</h3><div id="pump-telemetry-pickers" class="fields"></div><p class="help">Verdichterstatus und Vorlauf-Soll dienen der Anzeige und den Diagrammen. Für Vorlauf-Ist und Betriebsmodus kannst du eine separate Statusquelle wählen. Ohne diese Zuordnung werden der Heizkreis-Vorlaufsensor und die Heizungs-Climate verwendet.</p></details>
     <details><summary>Wärmefreigabe für Raumventile</summary><p class="help">Die optionale Freigabe prüft Automatikmodus und verfügbare Vorlaufwärme, bevor die Raumventile Heizbedarf umsetzen. Die Wärmepumpe regelt ihren Verdichter weiterhin selbst.</p><div class="fields"><label>Automatik-Zustände (mit Komma trennen)<input name="automatic_states" required></label><label class="checkbox"><input name="interlock" type="checkbox">Wärmepumpen-Freigabe für Raumventile aktivieren</label><label>Minimaler warmer Vorlauf (°C)<input name="minimum_flow" type="number" required min="15" max="60" step="0.5"></label><label>Vorlauf über Raumtemperatur (°C)<input name="flow_margin" type="number" required min="0" max="15" step="0.5"></label></div></details>
     <h2>Sperrzeiten · Wochenplan</h2><label>Zeitplan für<select id="schedule-channel"><option value="heating">Heizung</option><option value="dhw">Warmwasser</option></select></label><label class="checkbox"><input id="schedule-enabled" type="checkbox">Zeitblockierung aktiv</label><p id="pump-zone" class="help"></p><div class="days" id="pump-days"></div><div class="actions"><button type="button" id="weekdays">Mo–Fr</button><button type="button" id="weekend">Sa–So</button><button type="button" id="all-days">Mo–So</button><button type="button" id="night-template">Vorlage: 22:00–10:00</button></div><div id="pump-timeline" class="timeline" aria-label="24-Stunden-Sperrzeiten"></div><div class="axis"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div><div id="pump-blocks" class="blocks"></div><div class="actions"><button type="button" id="pump-add-block">+ Sperrblock hinzufügen</button><button type="button" id="pump-copy-day">Tag auf ausgewählte Tage kopieren</button><button type="button" id="pump-copy-channel">Plan auf anderen Kanal kopieren</button></div>
@@ -627,8 +663,11 @@ class ThermoControlHeatPumpEditor extends HTMLElement {
       try {
         await this._context.hass.callWS({ type: "thermo_control/trigger_dhw_boost", enable: !isBoost });
       } catch (err) {
+        const text = err?.message || String(err);
         const msg = this.shadowRoot.querySelector("#pump-message");
-        if (msg) msg.textContent = err?.message || String(err);
+        if (msg) msg.textContent = text;
+        const warn = this.shadowRoot.querySelector("#dhw-boost-warning");
+        if (warn) { warn.textContent = text; warn.hidden = false; warn.style.display = "block"; }
       }
     };
     root.querySelector("#pump-view-graph").onclick = () => {
@@ -672,6 +711,20 @@ class ThermoControlHeatPumpEditor extends HTMLElement {
     form.elements.demand_max_correction.value = demand.max_correction ?? 2;
     form.elements.demand_dwell_minutes.value = demand.dwell_minutes ?? 15;
     form.elements.demand_step_size.value = demand.step_size ?? 0.5;
+    const dhwCfg = config.dhw || PUMP_CONTROL_VALUES.dhw;
+    form.elements.dhw_boost_max_minutes.value = dhwCfg.boost_max_minutes ?? 120;
+    form.elements.dhw_boost_stop_tolerance.value = dhwCfg.boost_stop_tolerance ?? 1;
+    form.elements.dhw_boost_block_behavior.value = dhwCfg.boost_block_behavior || "cancel";
+    form.elements.dhw_boost_battery_guard.value = dhwCfg.boost_battery_guard || "warn";
+    form.elements.dhw_boost_battery_min_soc.value = dhwCfg.boost_battery_min_soc ?? 20;
+    const dhwBatteryWrap = root.querySelector("#dhw-boost-battery-picker");
+    dhwBatteryWrap.replaceChildren();
+    const dhwBatteryPicker = document.createElement("thermo-control-entity-picker");
+    dhwBatteryPicker.dataset.path = "dhw.boost_battery_entity";
+    dhwBatteryPicker.configure({ name: "dhw.boost_battery_entity", label: "Hausakku-SoC-Sensor (optional)", domain: "sensor", values: dhwCfg.boost_battery_entity, emptyLabel: "Keine Zuordnung" });
+    dhwBatteryPicker.hass = this._context.hass;
+    dhwBatteryPicker.addEventListener("change", () => { this._dirty = true; });
+    dhwBatteryWrap.append(dhwBatteryPicker);
     const pickers = root.querySelector("#pump-pickers"); pickers.replaceChildren();
     for (const [path, title, domains] of [["pv_entity", "PV-Ladesignal (optional)", ["input_boolean", "binary_sensor"]], ["heating.entity", "Heizungs-Climate", "climate"], ["heating.correction_entity", "Heizzielkorrektur-Number (optional)", "number"], ["heating.end_entity", "Heizkreis Heizkurven-Endpunkt", "number"], ["heating.shift_entity", "Heizkreis Parallelverschiebung", "number"], ["dhw.entity", "Warmwasser-Entität", "water_heater"], ["return_sensor", "Heizkreis Rücklaufsensor", "sensor"], ["flow_sensor", "Heizkreis Vorlaufsensor", "sensor"], ["mixed_sensor", "Mischkreis Vorlaufsensor", "sensor"], ["mixed_end_entity", "Mischkreis Heizkurven-Endpunkt", "number"], ["mixed_shift_entity", "Mischkreis Parallelverschiebung", "number"]]) {
       const picker = document.createElement("thermo-control-entity-picker"), [owner, key] = path.includes(".") ? path.split(".") : [null, path]; picker.dataset.path = path; picker.configure({ name: path, label: title, domain: domains, values: owner ? config[owner][key] : config[key], emptyLabel: "Keine Zuordnung" }); picker.hass = this._context.hass; picker.addEventListener("change", () => { this._dirty = true; this._updateModes(); }); pickers.append(picker);
@@ -746,6 +799,11 @@ class ThermoControlHeatPumpEditor extends HTMLElement {
       step_size: Number(form.elements.demand_step_size.value)
     };
     config.dhw.operation_mode = form.elements.operation_mode.value;
+    config.dhw.boost_max_minutes = Math.round(Number(form.elements.dhw_boost_max_minutes.value));
+    config.dhw.boost_stop_tolerance = Number(form.elements.dhw_boost_stop_tolerance.value);
+    config.dhw.boost_block_behavior = form.elements.dhw_boost_block_behavior.value;
+    config.dhw.boost_battery_guard = form.elements.dhw_boost_battery_guard.value;
+    config.dhw.boost_battery_min_soc = Number(form.elements.dhw_boost_battery_min_soc.value);
     const telemetry = structuredClone(this._telemetryDraft);
     for (const picker of form.querySelectorAll("thermo-control-entity-picker")) { picker.commit(); if (!picker.reportValidity()) return; if (picker.dataset.telemetry) { telemetry[picker.dataset.telemetry] = picker.value || null; continue; } const [owner, key] = picker.dataset.path.includes(".") ? picker.dataset.path.split(".") : [null, picker.dataset.path]; if (owner) config[owner][key] = picker.value || null; else config[key] = picker.value || null; }
     Object.assign(telemetry, { automatic_states: form.elements.automatic_states.value.split(",").map((value) => value.trim()).filter(Boolean), interlock: form.elements.interlock.checked, minimum_flow: Number(form.elements.minimum_flow.value), flow_margin: Number(form.elements.flow_margin.value) });
@@ -941,7 +999,7 @@ class ThermoControlPanel extends HTMLElement {
         [hidden]{display:none!important}
         @media(max-width:650px){main{padding:8px 8px 24px}.toolbar{padding:8px 12px;gap:8px}.toolbar strong{font-size:18px}.version-label{display:none}.version{font-size:11px}.intro{margin-bottom:6px}.intro .eyebrow{display:none}.intro h1{font-size:16px;margin:2px 0 2px}.intro p{display:none}.empty{padding:24px 16px;border-radius:12px}.empty h2{margin:10px 0 6px;font-size:16px}.empty-symbol{font-size:28px}.empty button{margin-top:14px}.grid{grid-template-columns:1fr}.fields{grid-template-columns:1fr;gap:10px}dialog{width:calc(100% - 16px);border-radius:14px}.dialog-header{padding:12px 14px}.dialog-header h2{font-size:16px}.dialog-header p{font-size:11px;margin-top:2px}.dialog-body{padding:12px 14px}.dialog-footer{padding:12px 14px;gap:8px}.wide{grid-column:auto}label{gap:4px;font-size:12px}input,select{min-height:38px;padding:8px 10px;font-size:13px;border-radius:8px}}
       </style>
-      <header class="toolbar"><button class="brand" type="button" aria-label="Seitenleiste öffnen" title="Seitenleiste öffnen"><svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="58" fill="#287757"/><g fill="none" stroke-linecap="round" stroke-width="17"><path d="M65 181 C43 156 80 142 65 115 C52 94 56 80 65 64" stroke="#fff"/><path d="M128 188 C99 160 148 143 128 109 C111 82 120 67 128 46" stroke="#eda56d"/><path d="M191 181 C169 156 206 142 191 115 C178 94 182 80 191 64" stroke="#fff"/><path d="M58 219 H198" stroke="#fff"/></g></svg></button><button class="back" type="button" aria-label="Zurück zum Dashboard" title="Zurück zum Dashboard" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.42-1.41L7.83 13H20z"/></svg></button><strong>Thermo Control</strong><span class="version"><span class="version-label">Raumregelung · </span>2.8.3</span></header>
+      <header class="toolbar"><button class="brand" type="button" aria-label="Seitenleiste öffnen" title="Seitenleiste öffnen"><svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="58" fill="#287757"/><g fill="none" stroke-linecap="round" stroke-width="17"><path d="M65 181 C43 156 80 142 65 115 C52 94 56 80 65 64" stroke="#fff"/><path d="M128 188 C99 160 148 143 128 109 C111 82 120 67 128 46" stroke="#eda56d"/><path d="M191 181 C169 156 206 142 191 115 C178 94 182 80 191 64" stroke="#fff"/><path d="M58 219 H198" stroke="#fff"/></g></svg></button><button class="back" type="button" aria-label="Zurück zum Dashboard" title="Zurück zum Dashboard" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.42-1.41L7.83 13H20z"/></svg></button><strong>Thermo Control</strong><span class="version"><span class="version-label">Raumregelung · </span>2.8.4</span></header>
       <main><section class="intro"><div><div class="eyebrow">Temperaturen im Blick</div><h1>Deine Räume</h1><p>Heizung steuern und jeden Raum passend konfigurieren.</p></div></section>
       <div id="error" class="error" role="alert"></div><section class="rooms-grid" id="rooms" aria-label="Räume"></section><div id="empty" class="empty" hidden><div class="empty-symbol" aria-hidden="true">♨</div><h2>Hier beginnt deine Raumregelung</h2><p>Verbinde Thermostate mit deinem ersten Raum. Ein externer Temperatursensor ist optional.</p><button class="primary" id="first-room">Ersten Raum anlegen</button></div><div class="footer"><span class="live"></span><span id="connection">Verbindung wird hergestellt …</span></div></main>
       <dialog id="editor" aria-labelledby="editor-title"><form id="room-form"><div class="dialog-header"><div><h2 id="editor-title">Raum hinzufügen</h2><p>Sensoren, Thermostate und Regelung für diesen Raum.</p></div><button type="button" id="close-editor" aria-label="Schließen">✕</button></div><div class="dialog-body"><div class="error" id="form-error" role="alert"></div><div class="fields">

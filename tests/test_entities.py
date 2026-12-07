@@ -45,6 +45,15 @@ async def test_binary_sensor_platform_entities(manager):
 
     manager.heat_pump.runtime["manual_dhw_boost"] = True
     assert dhw_bs.is_on is True
+    attrs = dhw_bs.extra_state_attributes
+    assert set(attrs) == {
+        "since",
+        "remaining_minutes",
+        "paused",
+        "end_reason",
+        "stop_threshold",
+        "warning",
+    }
 
     assert compressor_bs.unique_id == "thermo_control_heat_pump_compressor"
     assert permit_bs.unique_id == "thermo_control_heat_pump_heat_permit"

@@ -5,9 +5,21 @@
   <img src="custom_components/thermo_control/brand/logo@2x.png" alt="Thermo Control" width="330">
 </picture>
 
-Asynchrone Home-Assistant-Integration für die zentrale Raumregelung mit Heizkörper- oder Wandthermostaten und einem optionalen externen Temperatursensor. Domain: `thermo_control`, Version: `2.8.3`.
+Asynchrone Home-Assistant-Integration für die zentrale Raumregelung mit Heizkörper- oder Wandthermostaten und einem optionalen externen Temperatursensor. Domain: `thermo_control`, Version: `2.8.4`.
 
-Neu in **2.8.3**:
+Neu in **2.8.4**:
+- **Absicherung & Schutz für den manuellen Brauchwasser-Boost (DHW Boost)**:
+  - **Persistentes Zeitlimit (Timeout)**: Beim Start eines manuellen Boosts wird ein UTC-Zeitstempel (`manual_dhw_boost_since`) gespeichert, der auch Home-Assistant-Neustarts übersteht. Nach Ablauf der konfigurierbaren Maximaldauer (`boost_max_minutes`, Standard: `120` Min.) endet der Boost automatisch.
+  - **Abschalt-Toleranz (Hysterese-Ausgleich)**: Über `boost_stop_tolerance` (Standard: `1.0 K`) gilt der Boost bereits ab `Zieltemperatur − Toleranz` als erreicht, sodass ein knapp darunter abschaltender Wärmepumpen-Regler den Boost nicht mehr dauerhaft festhält.
+  - **Verhalten bei Sperrzeiten (`boost_block_behavior`)**: Konfigurierbar zwischen **Bei Sperrzeit automatisch beenden** (`cancel`, Standard), **Während Sperrzeit pausieren** (`pause`) oder **Sperrzeit ignorieren** (`override`). Ein vergessener Boost umgeht Nacht- oder Sperrzeiten nicht mehr ungewollt.
+  - **Optionaler Akku-/PV-Schutz (`boost_battery_guard`)**: Kann beim Boost ohne PV-Überschuss bzw. bei niedrigem Hausakku-Ladestand (`boost_battery_entity` < `boost_battery_min_soc`) einen Warnhinweis anzeigen (`warn`), den Boost blockieren/beenden (`stop`) oder deaktiviert werden (`off`).
+  - **Erweiterte UI & Entitäten**: Panel-Anzeige für Restlaufzeit, Abschaltgrenze, Warnbanner und Beendigungsgrund; zusätzliche Attribute an `binary_sensor.thermo_control_dhw_boost_active`.
+- **Performance-Optimierung (Snapshot-Caching & Signal-Bündelung)**:
+  - `system.snapshot()` und `heat_pump.snapshot()` werden pro `SIGNAL_ROOMS`-Update-Zyklus einmalig zwischengespeichert statt von jedem Sensor einzeln neu berechnet zu werden.
+  - `async_reconcile()` bündelt Benachrichtigungen über alle Räume hinweg zu einem einzigen Dispatch, Burst-Ereignisse der Wärmepumpe werden über `schedule_notify()` zusammengefasst.
+  - `Number`- und `Switch`-Entitäten nutzen nun das dedizierte `SIGNAL_SETTINGS` statt auf Raum-/Sensor-Ticks zu reagieren; `ThermoControlGroup` und `ThermoControlClimate` cachen bzw. umgehen redundante Limit-/Target-Abfragen.
+
+Seit **2.8.3**:
 - **Gehärtete Schema-Validierung für Raum- und Gerätekonfigurationen**:
   - `ROOM_SCHEMA` und `DEVICE_SCHEMA` ignorieren nun unerkannte Zusatzschlüssel (`extra=vol.REMOVE_EXTRA`), sodass Versionsunterschiede zwischen aktualisiertem Frontend-Bundle und noch nicht neu gestartetem Backend das Speichern nicht mehr blockieren.
   - Fehlertolerante Normalisierung für `control_mode`: Leere Zeichenfolgen `""`, `None` oder `"room"` werden automatisch abgefangen und fallen sauber auf den Standard des Raum-Heizungstyps zurück.
@@ -125,7 +137,7 @@ Die Luxtronik-Anbindung veröffentlicht **Wärmebedarf** und **Freigegebener Wä
 
 Die eigenen Brand-Grafiken liegen unter `custom_components/thermo_control/brand/`: Icon (256/512 px) und Logo (655×256 / 1310×512 px), jeweils als transparente PNGs für helle und dunkle Oberflächen. Home Assistant lädt sie lokal für die Integrationsübersicht. SVG-Quellen stehen in `assets/brand/`; `node scripts/build-brands.cjs` erzeugt mit installiertem Playwright/Chromium und FreeSans die PNGs erneut. [HA-Brands-Dokumentation](https://developers.home-assistant.io/blog/2026/02/24/brands-proxy-api/).
 
-[Releases mit Installationspaket und Prüfsummen](https://github.com/vitals5/thermo-control/releases). `python scripts/build-release.py --tag v2.8.3` baut die Pakete lokal. Ein Versions-Tag startet auf GitHub zunächst die bestehenden Prüfungen und veröffentlicht anschließend das Release.
+[Releases mit Installationspaket und Prüfsummen](https://github.com/vitals5/thermo-control/releases). `python scripts/build-release.py --tag v2.8.4` baut die Pakete lokal. Ein Versions-Tag startet auf GitHub zunächst die bestehenden Prüfungen und veröffentlicht anschließend das Release.
 
 ## Installation und Seitenleisten-Panel
 

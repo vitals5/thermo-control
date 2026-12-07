@@ -70,6 +70,18 @@ class DHWBoostBinarySensor(BaseThermoControlBinarySensor):
     def is_on(self) -> bool:
         return bool(self.manager.heat_pump.runtime.get("manual_dhw_boost"))
 
+    @property
+    def extra_state_attributes(self):
+        snap = self.manager.get_heat_pump_snapshot()
+        return {
+            "since": snap.get("manual_dhw_boost_since"),
+            "remaining_minutes": snap.get("manual_dhw_boost_remaining_minutes"),
+            "paused": snap.get("manual_dhw_boost_paused"),
+            "end_reason": snap.get("manual_dhw_boost_end_reason"),
+            "stop_threshold": snap.get("manual_dhw_boost_stop_threshold"),
+            "warning": snap.get("manual_dhw_boost_warning"),
+        }
+
 
 class HeatPumpCompressorBinarySensor(BaseThermoControlBinarySensor):
     def __init__(self, manager):
@@ -83,7 +95,7 @@ class HeatPumpCompressorBinarySensor(BaseThermoControlBinarySensor):
 
     @property
     def is_on(self) -> bool | None:
-        return self.manager.system.snapshot().get("compressor")
+        return self.manager.get_system_snapshot().get("compressor")
 
 
 class HeatPermitBinarySensor(BaseThermoControlBinarySensor):
@@ -98,7 +110,7 @@ class HeatPermitBinarySensor(BaseThermoControlBinarySensor):
 
     @property
     def is_on(self) -> bool:
-        return bool(self.manager.system.snapshot().get("warm", False))
+        return bool(self.manager.get_system_snapshot().get("warm", False))
 
 
 class PVSignalBinarySensor(BaseThermoControlBinarySensor):
@@ -128,4 +140,4 @@ class HeatRequestedBinarySensor(BaseThermoControlBinarySensor):
 
     @property
     def is_on(self) -> bool:
-        return bool(self.manager.system.snapshot().get("heat_requested", False))
+        return bool(self.manager.get_system_snapshot().get("heat_requested", False))

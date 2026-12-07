@@ -2,6 +2,7 @@
 
 from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature, HVACMode
 from homeassistant.const import UnitOfTemperature
+from homeassistant.core import callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import PRESETS
@@ -26,16 +27,35 @@ class ThermoControlGroup(ClimateEntity):
         self.manager, self.group_id = manager, group_id
         self._attr_unique_id = f"group_{group_id}"
         self._attr_name = name
+        self._cached_members = None
+        self._cached_limits = None
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(
-            async_dispatcher_connect(self.hass, SIGNAL_ROOMS, self.async_write_ha_state)
+            async_dispatcher_connect(self.hass, SIGNAL_ROOMS, self._handle_rooms_update)
         )
-        self.manager.notify()
+        self.manager.schedule_notify()
+
+    @callback
+    def _handle_rooms_update(self) -> None:
+        members = [
+            entity
+            for room_id, entity in self.manager.entities.items()
+            if self.manager.rooms[room_id]["group_id"] == self.group_id
+        ]
+        self._cached_members = members
+        self._cached_limits = [member.coordinator.temperature_limits() for member in members]
+        try:
+            self.async_write_ha_state()
+        finally:
+            self._cached_members = None
+            self._cached_limits = None
 
     @property
     def members(self):
+        if self._cached_members is not None:
+            return self._cached_members
         return [
             entity
             for room_id, entity in self.manager.entities.items()
@@ -64,11 +84,21 @@ class ThermoControlGroup(ClimateEntity):
 
     @property
     def min_temp(self):
-        return max((member.min_temp for member in self.members), default=5)
+        limits = (
+            self._cached_limits
+            if self._cached_limits is not None
+            else [member.coordinator.temperature_limits() for member in self.members]
+        )
+        return max((limit[0] for limit in limits), default=5)
 
     @property
     def max_temp(self):
-        return min((member.max_temp for member in self.members), default=35)
+        limits = (
+            self._cached_limits
+            if self._cached_limits is not None
+            else [member.coordinator.temperature_limits() for member in self.members]
+        )
+        return min((limit[1] for limit in limits), default=35)
 
     @property
     def hvac_modes(self):
@@ -98,18 +128,25 @@ class ThermoControlGroup(ClimateEntity):
 
     @property
     def extra_state_attributes(self):
+        members = self.members
+        current_temp = self._mean("current_temperature")
+        target_temp = self._mean("target_temperature")
         return {
-            "current_temperature_celsius": self.current_temperature,
-            "effective_target_temperature": self.target_temperature,
+            "current_temperature_celsius": current_temp,
+            "effective_target_temperature": target_temp,
             "group_id": self.group_id,
-            "rooms": [member.entity_id for member in self.members],
+            "rooms": [member.entity_id for member in members],
             "auto_rooms": [
-                member.entity_id for member in self.members if member.coordinator.native_auto
+                member.entity_id
+                for member in members
+                if (
+                    member.coordinator.data["native_auto"]
+                    if member.coordinator.data and "native_auto" in member.coordinator.data
+                    else member.coordinator.native_auto
+                )
             ],
-            "heat_demand": max(
-                (member.coordinator.heat_demand for member in self.members), default=0
-            ),
-            "mixed_targets": len({member.target_temperature for member in self.members}) > 1,
+            "heat_demand": max((member.coordinator.heat_demand for member in members), default=0),
+            "mixed_targets": len({member.target_temperature for member in members}) > 1,
         }
 
     async def async_set_temperature(self, **kwargs):

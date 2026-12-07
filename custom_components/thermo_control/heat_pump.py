@@ -16,7 +16,12 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
-from .const import HEAT_PUMP_CONTROL_DEFAULTS, SERVICE_TIMEOUT
+from .const import (
+    DHW_BOOST_BATTERY_GUARDS,
+    DHW_BOOST_BLOCK_BEHAVIORS,
+    HEAT_PUMP_CONTROL_DEFAULTS,
+    SERVICE_TIMEOUT,
+)
 from .helpers import celsius, finite, state_temperature
 from .schedule import DAYS, minutes
 
@@ -144,6 +149,28 @@ def validate_pump_control(hass, config, *, check_entities=True):
         if value is None or not 10 <= value <= 65:
             raise ServiceValidationError("Warmwasser-Sollwert muss zwischen 10 und 65 °C liegen.")
         dhw["profiles"][profile] = value
+    boost_max = finite(dhw.get("boost_max_minutes"))
+    if boost_max is None or not 1 <= boost_max <= 720 or boost_max % 1:
+        raise ServiceValidationError(
+            "Warmwasser-Boost: Maximale Dauer muss zwischen 1 und 720 Minuten liegen."
+        )
+    dhw["boost_max_minutes"] = int(boost_max)
+    boost_tol = finite(dhw.get("boost_stop_tolerance"))
+    if boost_tol is None or not 0 <= boost_tol <= 5:
+        raise ServiceValidationError(
+            "Warmwasser-Boost: Abschalt-Toleranz muss zwischen 0 und 5 K liegen."
+        )
+    dhw["boost_stop_tolerance"] = round(float(boost_tol), 2)
+    if dhw.get("boost_block_behavior") not in DHW_BOOST_BLOCK_BEHAVIORS:
+        raise ServiceValidationError("Warmwasser-Boost: Ungültiges Verhalten bei Sperrzeiten.")
+    if dhw.get("boost_battery_guard") not in DHW_BOOST_BATTERY_GUARDS:
+        raise ServiceValidationError("Warmwasser-Boost: Ungültiger Akku-/PV-Schutzmodus.")
+    min_soc = finite(dhw.get("boost_battery_min_soc"))
+    if min_soc is None or not 0 <= min_soc <= 100:
+        raise ServiceValidationError(
+            "Warmwasser-Boost: Mindest-Akkustand muss zwischen 0 und 100 % liegen."
+        )
+    dhw["boost_battery_min_soc"] = round(float(min_soc), 1)
     demand_reg = heating.get("demand_regulation")
     if not isinstance(demand_reg, dict) or not set(demand_reg) <= set(
         HEAT_PUMP_CONTROL_DEFAULTS["heating"]["demand_regulation"]
@@ -186,6 +213,7 @@ def validate_pump_control(hass, config, *, check_entities=True):
             for key in ("end_entity", "shift_entity", "correction_entity")
         ],
         (dhw, "entity", ("water_heater",)),
+        (dhw, "boost_battery_entity", ("sensor",)),
     ]
     for owner, key, domains in fields:
         entity_id = owner[key]
@@ -235,6 +263,8 @@ class HeatPumpController:
             "channels": {},
             "baseline": {},
             "manual_dhw_boost": False,
+            "manual_dhw_boost_since": None,
+            "manual_dhw_boost_end_reason": None,
             "demand_regulation": {
                 "filter_load": None,
                 "correction": 0.0,
@@ -259,6 +289,8 @@ class HeatPumpController:
         if stored := await self._store.async_load():
             self.runtime.update(stored)
         self.runtime.setdefault("manual_dhw_boost", False)
+        self.runtime.setdefault("manual_dhw_boost_since", None)
+        self.runtime.setdefault("manual_dhw_boost_end_reason", None)
         self.runtime.setdefault(
             "demand_regulation",
             {
@@ -269,15 +301,81 @@ class HeatPumpController:
             },
         )
 
+    def _read_pv(self, config) -> bool | None:
+        if not config.get("pv_entity"):
+            return False
+        pv_state = self.hass.states.get(config["pv_entity"])
+        if pv_state and pv_state.state in ("on", "off"):
+            return pv_state.state == "on"
+        return None
+
+    def _read_battery_soc(self, config) -> float | None:
+        entity_id = config.get("dhw", {}).get("boost_battery_entity")
+        state = self.hass.states.get(entity_id) if entity_id else None
+        if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            return None
+        return finite(state.state)
+
+    def _dhw_boost_guard(self, config, pv: bool | None) -> tuple[bool, str | None, float | None]:
+        dhw_cfg = config.get("dhw", {})
+        guard_mode = dhw_cfg.get("boost_battery_guard", "warn")
+        soc = self._read_battery_soc(config)
+        min_soc = float(dhw_cfg.get("boost_battery_min_soc", 20.0))
+        if guard_mode == "off" or pv is True:
+            return False, None, soc
+        if dhw_cfg.get("boost_battery_entity") and soc is not None and soc < min_soc:
+            return (
+                guard_mode == "stop",
+                f"Hausakku niedrig ({soc:.0f} % < {min_soc:.0f} %) und kein PV-Überschuss aktiv.",
+                soc,
+            )
+        if config.get("pv_entity") and pv is False:
+            return (
+                False,
+                "Kein PV-Überschuss aktiv – Boost nutzt Netz- oder Akkustrom.",
+                soc,
+            )
+        return False, None, soc
+
+    async def _async_clear_manual_dhw_boost(self, reason: str, *, notify: bool = False) -> None:
+        self.runtime["manual_dhw_boost"] = False
+        self.runtime["manual_dhw_boost_since"] = None
+        self.runtime["manual_dhw_boost_end_reason"] = reason
+        try:
+            await self._save()
+        except OSError:
+            pass
+        if notify:
+            self.manager.notify()
+
     async def async_trigger_dhw_boost(self, enable: bool = True) -> None:
         """Trigger or cancel manual DHW boost."""
         async with self._lock:
+            now = dt_util.utcnow()
             if enable:
                 if not self.config["enabled"]:
                     raise ServiceValidationError("Wärmepumpensteuerung ist nicht aktiviert.")
                 if not self.config["dhw"]["enabled"]:
                     raise ServiceValidationError("Warmwasser-Kanal ist nicht aktiviert.")
-            self.runtime["manual_dhw_boost"] = bool(enable)
+                if (
+                    blocked(self.config["schedules"]["dhw"], now)
+                    and self.config["dhw"].get("boost_block_behavior", "cancel") == "cancel"
+                ):
+                    raise ServiceValidationError(
+                        "Warmwasser befindet sich derzeit in einer Sperrzeit."
+                    )
+                should_stop, warning, _ = self._dhw_boost_guard(
+                    self.config, self._read_pv(self.config)
+                )
+                if should_stop:
+                    raise ServiceValidationError(f"Brauchwasser-Boost gesperrt: {warning}")
+                self.runtime["manual_dhw_boost"] = True
+                self.runtime["manual_dhw_boost_since"] = now.isoformat()
+                self.runtime["manual_dhw_boost_end_reason"] = None
+            else:
+                self.runtime["manual_dhw_boost"] = False
+                self.runtime["manual_dhw_boost_since"] = None
+                self.runtime["manual_dhw_boost_end_reason"] = "cancelled"
             await self._save()
         self.manager.notify()
         self.manager.schedule_reconcile()
@@ -304,6 +402,7 @@ class HeatPumpController:
             ids += [
                 value for key, value in config[channel].items() if key.endswith("entity") and value
             ]
+        ids = list(dict.fromkeys(ids))
         self._unsubscribers = [
             async_track_state_change_event(self.hass, ids, self._changed),
             async_track_time_interval(self.hass, self._timer, timedelta(seconds=60)),
@@ -312,7 +411,7 @@ class HeatPumpController:
 
     @callback
     def _changed(self, event):
-        self.manager.notify()
+        self.manager.schedule_notify()
         self.manager.schedule_reconcile()
 
     @callback
@@ -824,11 +923,7 @@ class HeatPumpController:
             retired_errors = await self.async_restore(set(self.runtime["baseline"]) - managed)
             if not config["enabled"]:
                 if self.runtime.get("manual_dhw_boost"):
-                    self.runtime["manual_dhw_boost"] = False
-                    try:
-                        await self._save()
-                    except OSError:
-                        pass
+                    await self._async_clear_manual_dhw_boost("disabled")
                 self.status = {
                     channel: {
                         "profile": "disabled",
@@ -838,38 +933,37 @@ class HeatPumpController:
                     for channel in CHANNELS
                 }
                 return
-            pv_state = self.hass.states.get(config["pv_entity"]) if config["pv_entity"] else None
-            pv = (
-                False
-                if not config["pv_entity"]
-                else pv_state.state == "on"
-                if pv_state and pv_state.state in ("on", "off")
-                else None
-            )
+            pv = self._read_pv(config)
             if pv != self._pv_sample or self._pv_since is None:
                 self._pv_sample, self._pv_since = pv, now
             ready = pv is True and (now - self._pv_since).total_seconds() >= config["pv_delay"]
             for channel in CHANNELS:
                 if not config[channel]["enabled"]:
                     if channel == "dhw" and self.runtime.get("manual_dhw_boost"):
-                        self.runtime["manual_dhw_boost"] = False
-                        try:
-                            await self._save()
-                        except OSError:
-                            pass
+                        await self._async_clear_manual_dhw_boost("disabled")
                     self.status[channel] = {
                         "profile": "disabled",
                         "errors": dict(retired_errors),
                         "pending": bool(set(self.runtime["baseline"]) - managed),
                     }
                     continue
+                block = blocked(config["schedules"][channel], now)
                 manual_boost = False
+                manual_boost_paused = False
                 if channel == "dhw" and self.runtime.get("manual_dhw_boost"):
-                    manual_boost = True
+                    boost_since = dt_util.parse_datetime(
+                        self.runtime.get("manual_dhw_boost_since") or ""
+                    )
+                    if boost_since is None:
+                        boost_since = now
+                        self.runtime["manual_dhw_boost_since"] = now.isoformat()
+                        try:
+                            await self._save()
+                        except OSError:
+                            pass
+                    dhw_cfg = config["dhw"]
                     dhw_state = (
-                        self.hass.states.get(config["dhw"]["entity"])
-                        if config["dhw"]["entity"]
-                        else None
+                        self.hass.states.get(dhw_cfg["entity"]) if dhw_cfg["entity"] else None
                     )
                     dhw_temp = None
                     if dhw_state and dhw_state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
@@ -880,16 +974,33 @@ class HeatPumpController:
                             ),
                         )
                         dhw_temp = celsius(dhw_state.attributes.get("current_temperature"), unit)
-                    boost_target = config["dhw"]["profiles"]["boost"]
-                    if dhw_temp is not None and dhw_temp >= boost_target:
+                    stop_threshold = float(dhw_cfg["profiles"]["boost"]) - float(
+                        dhw_cfg.get("boost_stop_tolerance", 1.0)
+                    )
+                    max_minutes = int(dhw_cfg.get("boost_max_minutes", 120))
+                    elapsed_seconds = (now - boost_since).total_seconds()
+                    block_behavior = dhw_cfg.get("boost_block_behavior", "cancel")
+                    should_stop_battery, _, _ = self._dhw_boost_guard(config, pv)
+
+                    if dhw_temp is not None and dhw_temp >= stop_threshold - 1e-6:
+                        await self._async_clear_manual_dhw_boost("target_reached", notify=True)
+                    elif elapsed_seconds >= max_minutes * 60:
+                        _LOGGER.info(
+                            "Manual DHW boost ended after reaching max duration (%s min)",
+                            max_minutes,
+                        )
+                        await self._async_clear_manual_dhw_boost("timeout", notify=True)
+                    elif block and block_behavior == "cancel":
+                        _LOGGER.info("Manual DHW boost cancelled due to entering blocked schedule")
+                        await self._async_clear_manual_dhw_boost("blocked", notify=True)
+                    elif should_stop_battery:
+                        _LOGGER.info("Manual DHW boost stopped due to battery/PV guard")
+                        await self._async_clear_manual_dhw_boost("low_battery", notify=True)
+                    elif block and block_behavior == "pause":
                         manual_boost = False
-                        self.runtime["manual_dhw_boost"] = False
-                        try:
-                            await self._save()
-                        except OSError:
-                            pass
-                        self.manager.notify()
-                block = blocked(config["schedules"][channel], now)
+                        manual_boost_paused = True
+                    else:
+                        manual_boost = True
                 profile = (
                     "boost"
                     if manual_boost or (ready and (not block or config["priority"] == "pv"))
@@ -917,6 +1028,7 @@ class HeatPumpController:
                     "pv": pv,
                     "pv_ready": ready,
                     "manual_boost": manual_boost,
+                    "manual_boost_paused": manual_boost_paused,
                     "errors": dict(retired_errors),
                     "pending": False,
                 }
@@ -1037,11 +1149,37 @@ class HeatPumpController:
             else target(config["heating"]["entity"], "temperature")
         )
 
+        dhw_cfg = config.get("dhw", {})
+        boost_target = float(dhw_cfg.get("profiles", {}).get("boost", 55.0))
+        stop_tolerance = float(dhw_cfg.get("boost_stop_tolerance", 1.0))
+        manual_active = bool(self.runtime.get("manual_dhw_boost", False))
+        boost_since_str = self.runtime.get("manual_dhw_boost_since")
+        remaining_minutes = None
+        if manual_active and boost_since_str:
+            since_dt = dt_util.parse_datetime(boost_since_str)
+            if since_dt is not None:
+                max_min = int(dhw_cfg.get("boost_max_minutes", 120))
+                elapsed = max(0.0, (dt_util.utcnow() - since_dt).total_seconds())
+                remaining_minutes = math.ceil(max(0.0, max_min * 60 - elapsed) / 60)
+        pv_val = self._read_pv(config)
+        _, boost_warning, battery_soc = self._dhw_boost_guard(config, pv_val)
+
         return {
             "name": config["name"],
             "enabled": config["enabled"],
-            "channels": deepcopy(self.status),
-            "manual_dhw_boost": bool(self.runtime.get("manual_dhw_boost", False)),
+            "channels": {
+                ch: {**st, "errors": dict(st.get("errors", {}))} for ch, st in self.status.items()
+            },
+            "manual_dhw_boost": manual_active,
+            "manual_dhw_boost_since": boost_since_str,
+            "manual_dhw_boost_remaining_minutes": remaining_minutes,
+            "manual_dhw_boost_paused": bool(
+                self.status.get("dhw", {}).get("manual_boost_paused", False)
+            ),
+            "manual_dhw_boost_end_reason": self.runtime.get("manual_dhw_boost_end_reason"),
+            "manual_dhw_boost_stop_threshold": round(boost_target - stop_tolerance, 1),
+            "manual_dhw_boost_warning": boost_warning,
+            "manual_dhw_boost_battery_soc": battery_soc,
             "demand_regulation": demand_reg_snapshot,
             "return": temperature(config["return_sensor"]),
             "flow": temperature(flow_entity),

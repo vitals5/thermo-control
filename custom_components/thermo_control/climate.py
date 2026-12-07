@@ -94,7 +94,7 @@ class ThermoControlClimate(
                 self.coordinator.preset = attributes["preset_mode"]
         await self.coordinator.async_start()
         if self._manager is not None:
-            self._manager.notify()
+            self._manager.schedule_notify()
 
     @property
     def extra_restore_state_data(self) -> ExtraStoredData:
@@ -122,7 +122,9 @@ class ThermoControlClimate(
 
     @property
     def target_temperature(self) -> float:
-        return self.coordinator.data.get("target", self.coordinator.effective_target)
+        if self.coordinator.data and "target" in self.coordinator.data:
+            return self.coordinator.data["target"]
+        return self.coordinator.effective_target
 
     @property
     def preset_modes(self) -> list[str]:

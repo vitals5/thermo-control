@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from .climate import ThermoControlClimate
 
 SIGNAL_ROOMS = f"{DOMAIN}_rooms_updated"
+SIGNAL_SETTINGS = f"{DOMAIN}_settings_updated"
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -64,6 +65,13 @@ class RoomManager:
         self._add_entities: AddEntitiesCallback | None = None
         self._closed = False
         self._migrated_entries: set[str] = set()
+        self._cached_system_snapshot: dict[str, Any] | None = None
+        self._cached_heat_pump_snapshot: dict[str, Any] | None = None
+        self._cached_manager_snapshot: dict[str, Any] | None = None
+        self._in_notify = False
+        self._notify_suppressed = 0
+        self._notify_pending = False
+        self._notify_handle: asyncio.Handle | None = None
 
     async def async_initialize(self) -> None:
         if stored := await self._store.async_load():
@@ -143,6 +151,7 @@ class RoomManager:
             self.heat_pump.bind()
             add_entities(list(self.entities.values()))
             await self._sync_groups()
+            self.notify_settings()
             self.notify()
 
     def _check_revision(self, revision: int) -> None:
@@ -239,9 +248,69 @@ class RoomManager:
             self.notify()
 
     @callback
+    def get_system_snapshot(self) -> dict[str, Any]:
+        if self._cached_system_snapshot is not None:
+            return self._cached_system_snapshot
+        return self.system.snapshot()
+
+    @callback
+    def get_heat_pump_snapshot(self) -> dict[str, Any]:
+        if self._cached_heat_pump_snapshot is not None:
+            return self._cached_heat_pump_snapshot
+        return self.heat_pump.snapshot()
+
+    @callback
+    def get_snapshot(self) -> dict[str, Any]:
+        if self._in_notify:
+            if self._cached_manager_snapshot is None:
+                self._cached_manager_snapshot = self.snapshot()
+            return self._cached_manager_snapshot
+        return self.snapshot()
+
+    @callback
+    def _flush_notify(self) -> None:
+        self._notify_handle = None
+        self.notify()
+
+    @callback
+    def schedule_notify(self) -> None:
+        if self._closed:
+            return
+        if self._notify_suppressed > 0 or self._in_notify:
+            self._notify_pending = True
+            return
+        if self._notify_handle is None:
+            self._notify_handle = self.hass.loop.call_soon(self._flush_notify)
+
+    @callback
     def notify(self) -> None:
-        if not self._closed:
+        if self._closed:
+            return
+        if self._notify_suppressed > 0 or self._in_notify:
+            self._notify_pending = True
+            return
+        if self._notify_handle is not None:
+            self._notify_handle.cancel()
+            self._notify_handle = None
+        self._in_notify = True
+        self._cached_system_snapshot = self.system.snapshot()
+        self._cached_heat_pump_snapshot = self.heat_pump.snapshot()
+        self._cached_manager_snapshot = None
+        try:
             async_dispatcher_send(self.hass, SIGNAL_ROOMS)
+        finally:
+            self._in_notify = False
+            self._cached_system_snapshot = None
+            self._cached_heat_pump_snapshot = None
+            self._cached_manager_snapshot = None
+        if self._notify_pending:
+            self._notify_pending = False
+            self.schedule_notify()
+
+    @callback
+    def notify_settings(self) -> None:
+        if not self._closed:
+            async_dispatcher_send(self.hass, SIGNAL_SETTINGS)
 
     def control_for(self, config: dict[str, Any]) -> dict[str, Any]:
         result = dict(config)
@@ -267,14 +336,20 @@ class RoomManager:
     async def async_reconcile(self) -> None:
         while self._reconcile_again and not self._closed:
             self._reconcile_again = False
-            await self.heat_pump.async_reconcile()
-            for entity in list(self.entities.values()):
-                try:
-                    await entity.coordinator._tick()
-                except OSError:
-                    _LOGGER.exception(
-                        "Control state could not be persisted; hardware command withheld"
-                    )
+            self._notify_suppressed += 1
+            try:
+                await self.heat_pump.async_reconcile()
+                for entity in list(self.entities.values()):
+                    try:
+                        await entity.coordinator._tick()
+                    except OSError:
+                        _LOGGER.exception(
+                            "Control state could not be persisted; hardware command withheld"
+                        )
+            finally:
+                self._notify_suppressed -= 1
+            if self._notify_suppressed == 0:
+                self._notify_pending = False
             self.notify()
 
     async def async_save_settings(self, config: dict[str, Any], revision: int) -> None:
@@ -305,6 +380,7 @@ class RoomManager:
             self.system.bind()
             self.heat_pump.bind()
             await self._sync_groups()
+            self.notify_settings()
             self.notify()
             self.schedule_reconcile()
 
@@ -320,6 +396,7 @@ class RoomManager:
             )
             self.settings = settings
             self.revision += 1
+            self.notify_settings()
             self.notify()
             self.schedule_reconcile()
 
@@ -337,6 +414,7 @@ class RoomManager:
             self.system.bind()
             self.heat_pump.bind()
             await self._sync_groups()
+            self.notify_settings()
             self.notify()
             self.schedule_reconcile()
 
@@ -393,8 +471,8 @@ class RoomManager:
             "device_defaults": deepcopy(DEVICE_DEFAULTS),
             "settings": deepcopy(self.settings),
             "system_defaults": deepcopy(SYSTEM_DEFAULTS),
-            "system": self.system.snapshot(),
-            "heat_pump": self.heat_pump.snapshot(),
+            "system": self.get_system_snapshot(),
+            "heat_pump": self.get_heat_pump_snapshot(),
             "groups": [
                 {"id": group_id, "entity_id": group.entity_id}
                 for group_id, group in self.groups.items()
@@ -414,6 +492,9 @@ class RoomManager:
 
     async def async_shutdown(self) -> None:
         self._closed = True
+        if self._notify_handle is not None:
+            self._notify_handle.cancel()
+            self._notify_handle = None
         self.system.close()
         self.schedules.close()
         self.heat_pump.close()

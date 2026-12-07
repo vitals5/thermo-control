@@ -24,6 +24,8 @@ DEVICE_CONTROL_MODES = (
     CONTROL_MODE_TWO_POINT,
     CONTROL_MODE_PWM,
 )
+DHW_BOOST_BLOCK_BEHAVIORS = ("cancel", "pause", "override")
+DHW_BOOST_BATTERY_GUARDS = ("off", "warn", "stop")
 CONF_CALIBRATION_MIN = "calibration_min"
 CONF_CALIBRATION_MAX = "calibration_max"
 CONF_CALIBRATION_STEP = "calibration_step"
@@ -83,6 +85,12 @@ HEAT_PUMP_CONTROL_DEFAULTS = {
         "entity": None,
         "operation_mode": "",
         "profiles": {"standard": 42, "boost": 55, "blocked": 30},
+        "boost_max_minutes": 120,
+        "boost_stop_tolerance": 1.0,
+        "boost_block_behavior": "cancel",
+        "boost_battery_entity": None,
+        "boost_battery_min_soc": 20.0,
+        "boost_battery_guard": "warn",
     },
     "return_sensor": None,
     "flow_sensor": None,

@@ -8,7 +8,7 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import DOMAIN
-from .manager import SIGNAL_ROOMS
+from .manager import SIGNAL_SETTINGS
 
 
 def hub_device_info() -> DeviceInfo:
@@ -59,7 +59,7 @@ class BaseThermoControlNumber(NumberEntity):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         self.async_on_remove(
-            async_dispatcher_connect(self.hass, SIGNAL_ROOMS, self.async_write_ha_state)
+            async_dispatcher_connect(self.hass, SIGNAL_SETTINGS, self.async_write_ha_state)
         )
 
 
@@ -240,7 +240,7 @@ class HeatPumpDemandTargetPositionNumber(NumberEntity):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         self.async_on_remove(
-            async_dispatcher_connect(self.hass, SIGNAL_ROOMS, self.async_write_ha_state)
+            async_dispatcher_connect(self.hass, SIGNAL_SETTINGS, self.async_write_ha_state)
         )
 
     @property
