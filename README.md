@@ -141,9 +141,13 @@ Die eigenen Brand-Grafiken liegen unter `custom_components/thermo_control/brand/
 
 ## Installation und Seitenleisten-Panel
 
-Voraussetzung: Home Assistant Core **2026.9 oder neuer**, registrierte Climate-Entitäten der Heizkörper- oder Wandthermostate. Ein externer Raumtemperatursensor ist optional. Für MQTT-Kalibrierung muss die MQTT-Integration bereits eingerichtet sein.
+Voraussetzung: Home Assistant Core **2026.9 oder neuer** (für den integrierten Marketplace **2026.11 oder neuer**), registrierte Climate-Entitäten der Heizkörper- oder Wandthermostate. Ein externer Raumtemperatursensor ist optional. Für MQTT-Kalibrierung muss die MQTT-Integration bereits eingerichtet sein.
 
-1. Den Ordner `custom_components/thermo_control` nach `/config/custom_components/thermo_control` kopieren. Alternativ dieses Repository in HACS als benutzerdefiniertes Repository vom Typ **Integration** hinzufügen und installieren.
+<!-- ha-marketplace:exclude-start -->
+[![In Home Assistant im Marketplace öffnen](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=vitals5&repository=thermo-control&category=integration)
+<!-- ha-marketplace:exclude-end -->
+
+1. **Über den Home Assistant Marketplace (empfohlen):** Oben auf den Button klicken oder in Home Assistant unter **Einstellungen → Marketplace** über **Über Link hinzufügen** (bzw. das Menü **Benutzerdefinierte Repositories**) die Repository-URL `https://github.com/vitals5/thermo-control` als Typ **Integration** hinzufügen (bei der ersten Nutzung eines benutzerdefinierten Repositories wird eine GitHub-Verbindung eingerichtet) und **Thermo Control** installieren. Alternativ den Ordner `custom_components/thermo_control` manuell nach `/config/custom_components/thermo_control` kopieren.
 2. Home Assistant neu starten.
 3. Unter **Einstellungen → Geräte & Dienste → Integration hinzufügen** nach **Thermo Control** suchen und den leeren Bestätigungsdialog abschließen. Es werden keine Einstellungen abgefragt.
 4. In der linken Seitenleiste **Thermo Control** (`/thermo_control`) öffnen. Das Panel ist für HA-Administratoren sichtbar. Der zusätzliche Pfad `/thermo-control` öffnet dasselbe Panel ohne zweiten Seitenleisteneintrag.
