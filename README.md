@@ -5,9 +5,14 @@
   <img src="custom_components/thermo_control/brand/logo@2x.png" alt="Thermo Control" width="330">
 </picture>
 
-Asynchrone Home-Assistant-Integration für die zentrale Raumregelung mit Heizkörper- oder Wandthermostaten und einem optionalen externen Temperatursensor. Domain: `thermo_control`, Version: `2.8.4`.
+Asynchrone Home-Assistant-Integration für die zentrale Raumregelung mit Heizkörper- oder Wandthermostaten und einem optionalen externen Temperatursensor. Domain: `thermo_control`, Version: `2.8.5`.
 
-Neu in **2.8.4**:
+Neu in **2.8.5**:
+- **Aktualisierte Dokumentation für den Home Assistant Marketplace**:
+  - Die Installationsanleitung wurde auf den ab Home Assistant **2026.11** integrierten **Marketplace** (**Einstellungen → Marketplace**) umgestellt.
+  - Neuer My-Home-Assistant-Direktlink (`marketplace_repository`) zum schnellen Öffnen/Hinzufügen des Repositories, umschlossen von `ha-marketplace:exclude`-Markern zur sauberen Darstellung direkt im Marketplace.
+
+Seit **2.8.4**:
 - **Absicherung & Schutz für den manuellen Brauchwasser-Boost (DHW Boost)**:
   - **Persistentes Zeitlimit (Timeout)**: Beim Start eines manuellen Boosts wird ein UTC-Zeitstempel (`manual_dhw_boost_since`) gespeichert, der auch Home-Assistant-Neustarts übersteht. Nach Ablauf der konfigurierbaren Maximaldauer (`boost_max_minutes`, Standard: `120` Min.) endet der Boost automatisch.
   - **Abschalt-Toleranz (Hysterese-Ausgleich)**: Über `boost_stop_tolerance` (Standard: `1.0 K`) gilt der Boost bereits ab `Zieltemperatur − Toleranz` als erreicht, sodass ein knapp darunter abschaltender Wärmepumpen-Regler den Boost nicht mehr dauerhaft festhält.
@@ -137,7 +142,7 @@ Die Luxtronik-Anbindung veröffentlicht **Wärmebedarf** und **Freigegebener Wä
 
 Die eigenen Brand-Grafiken liegen unter `custom_components/thermo_control/brand/`: Icon (256/512 px) und Logo (655×256 / 1310×512 px), jeweils als transparente PNGs für helle und dunkle Oberflächen. Home Assistant lädt sie lokal für die Integrationsübersicht. SVG-Quellen stehen in `assets/brand/`; `node scripts/build-brands.cjs` erzeugt mit installiertem Playwright/Chromium und FreeSans die PNGs erneut. [HA-Brands-Dokumentation](https://developers.home-assistant.io/blog/2026/02/24/brands-proxy-api/).
 
-[Releases mit Installationspaket und Prüfsummen](https://github.com/vitals5/thermo-control/releases). `python scripts/build-release.py --tag v2.8.4` baut die Pakete lokal. Ein Versions-Tag startet auf GitHub zunächst die bestehenden Prüfungen und veröffentlicht anschließend das Release.
+[Releases mit Installationspaket und Prüfsummen](https://github.com/vitals5/thermo-control/releases). `python scripts/build-release.py --tag v2.8.5` baut die Pakete lokal. Ein Versions-Tag startet auf GitHub zunächst die bestehenden Prüfungen und veröffentlicht anschließend das Release.
 
 ## Installation und Seitenleisten-Panel
 
